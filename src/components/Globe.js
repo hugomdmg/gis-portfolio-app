@@ -1,22 +1,8 @@
 
-import {
-    useMemo,
-    useRef,
-    useState
-} from "react";
-
-import {
-    Canvas,
-    useFrame
-} from "@react-three/fiber";
-
-import {
-    OrbitControls,
-    Html
-} from "@react-three/drei";
-
+import { useMemo, useRef, useState } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
+import { OrbitControls, Html } from "@react-three/drei";
 import * as THREE from "three";
-
 import useTerrainTiles from "../hooks/useTerrainTiles";
 import { Clouds } from "./Clouds";
 
@@ -26,420 +12,253 @@ const HIGH = new THREE.Color("#b8a078");
 const SNOW = new THREE.Color("#ffffff");
 
 const LOD = {
-    0: { size: 30, maxX: 12, maxY: 4 },
-    1: { size: 10, maxX: 36, maxY: 12 },
-    2: { size: 2, maxX: 180, maxY: 60 }
+  0: { size: 30, maxX: 12, maxY: 4 },
+  1: { size: 10, maxX: 36, maxY: 12 },
+  2: { size: 2, maxX: 180, maxY: 60 }
 };
 
-// Determinar el nivel según la distancia.
 function getLOD(distance) {
-    if (distance > 4.5) return 0;
-    if (distance > 2) return 1;
-    return 2;
+  return distance > 4.5 ? 0 : distance > 2 ? 1 : 2;
 }
 
-// Calcular las teselas visibles.
 function getVisibleTiles(camera) {
-    const distance = camera.position.length();
-    const level = getLOD(distance);
-    const config = LOD[level];
+  const distance = camera.position.length();
+  const level = getLOD(distance);
+  const config = LOD[level];
+  const direction = camera.position.clone().normalize();
 
-    const direction = camera.position.clone().normalize();
+  const viewAngle =
+    Math.asin(Math.min(1, distance * Math.sin(
+      THREE.MathUtils.degToRad(camera.fov / 2)
+    ))) - THREE.MathUtils.degToRad(camera.fov / 2) +
+    THREE.MathUtils.degToRad(6);
 
-    const halfFov = THREE.MathUtils.degToRad(
-        camera.fov / 2
-    );
+  const visible = [];
 
-    const viewAngle =
-        Math.asin(
-            Math.min(1, distance * Math.sin(halfFov))
-        ) -
-        halfFov +
-        THREE.MathUtils.degToRad(6);
+  for (let y = 0; y < config.maxY; y++) {
+    for (let x = 0; x < config.maxX; x++) {
+      const lon = -180 + (x + 0.5) * config.size;
+      const lat = -60 + (y + 0.5) * config.size;
 
-    const visible = [];
+      const lonRad = THREE.MathUtils.degToRad(lon);
+      const latRad = THREE.MathUtils.degToRad(lat);
 
-    for (let y = 0; y < config.maxY; y++) {
-        for (let x = 0; x < config.maxX; x++) {
-            const size = config.size;
+      const normal = new THREE.Vector3(
+        Math.cos(latRad) * Math.cos(lonRad),
+        Math.sin(latRad),
+        -Math.cos(latRad) * Math.sin(lonRad)
+      );
 
-            const lon = -180 + (x + 0.5) * size;
-            const lat = -60 + (y + 0.5) * size;
+      const angle = Math.acos(
+        THREE.MathUtils.clamp(direction.dot(normal), -1, 1)
+      );
 
-            const lonRad = THREE.MathUtils.degToRad(lon);
-            const latRad = THREE.MathUtils.degToRad(lat);
+      const radius = THREE.MathUtils.degToRad(
+        config.size * Math.SQRT2 / 2
+      );
 
-            const normal = new THREE.Vector3(
-                Math.cos(latRad) * Math.cos(lonRad),
-                Math.sin(latRad),
-                -Math.cos(latRad) * Math.sin(lonRad)
-            );
-
-            const angle = Math.acos(
-                THREE.MathUtils.clamp(
-                    direction.dot(normal),
-                    -1,
-                    1
-                )
-            );
-
-            const tileRadius = THREE.MathUtils.degToRad(
-                size * Math.SQRT2 / 2
-            );
-
-            if (angle <= viewAngle + tileRadius) {
-                visible.push(`${level}_${x}_${y}`);
-            }
-        }
+      if (angle <= viewAngle + radius) {
+        visible.push(`${level}_${x}_${y}`);
+      }
     }
+  }
 
-    return visible;
+  return visible;
 }
 
-// Obtener el padre de una tesela.
 function getParentKey(level, x, y) {
-    if (level === 1) {
-        return `0_${Math.floor(x / 3)}_${Math.floor(y / 3)}`;
-    }
-
-    if (level === 2) {
-        return `1_${Math.floor(x / 5)}_${Math.floor(y / 5)}`;
-    }
-
-    return null;
+  if (level === 1) return `0_${Math.floor(x / 3)}_${Math.floor(y / 3)}`;
+  if (level === 2) return `1_${Math.floor(x / 5)}_${Math.floor(y / 5)}`;
+  return null;
 }
 
-// Elegir las teselas más detalladas disponibles.
 function getRenderKeys(activeKeys, loadedTiles) {
-    const renderKeys = new Set();
+  const renderKeys = new Set();
 
-    for (const key of activeKeys) {
-        const [level, x, y] = key.split("_").map(Number);
-
-        if (loadedTiles[key]) {
-            renderKeys.add(key);
-            continue;
-        }
-
-        let currentLevel = level;
-        let currentX = x;
-        let currentY = y;
-
-        while (currentLevel > 0) {
-            const parentKey = getParentKey(
-                currentLevel,
-                currentX,
-                currentY
-            );
-
-            if (!parentKey) break;
-
-            if (loadedTiles[parentKey]) {
-                renderKeys.add(parentKey);
-                break;
-            }
-
-            [currentLevel, currentX, currentY] =
-                parentKey.split("_").map(Number);
-        }
+  for (const key of activeKeys) {
+    if (loadedTiles[key]) {
+      renderKeys.add(key);
+      continue;
     }
 
-    return [...renderKeys];
+    let [level, x, y] = key.split("_").map(Number);
+
+    while (level > 0) {
+      const parent = getParentKey(level, x, y);
+      if (!parent) break;
+
+      if (loadedTiles[parent]) {
+        renderKeys.add(parent);
+        break;
+      }
+
+      [level, x, y] = parent.split("_").map(Number);
+    }
+  }
+
+  return [...renderKeys];
 }
 
-// Crear la geometría de una tesela.
 function TerrainTile({ tile }) {
-    const geometry = useMemo(() => {
-        const {
-            elevations,
-            width,
-            height,
-            bounds,
-            level = 0
-        } = tile;
+  const geometry = useMemo(() => {
+    const { elevations, width, height, bounds, level = 0 } = tile;
+    const positions = [];
+    const colors = [];
+    const indices = [];
 
-        const positions = [];
-        const colors = [];
-        const indices = [];
+    for (let row = 0; row <= height; row++) {
+      for (let col = 0; col <= width; col++) {
+        const elevation = elevations[
+          Math.min(row, height - 1)
+        ][Math.min(col, width - 1)];
 
-        for (let row = 0; row <= height; row++) {
-            for (let col = 0; col <= width; col++) {
-                const sampleRow = Math.min(row, height - 1);
-                const sampleCol = Math.min(col, width - 1);
+        const h = Number.isFinite(elevation) ? elevation : 0;
 
-                const elevation = elevations[sampleRow][sampleCol];
+        const lon = bounds.min_lon +
+          (col / width) * (bounds.max_lon - bounds.min_lon);
 
-                const h =
-                    elevation !== null && Number.isFinite(elevation)
-                        ? elevation
-                        : 0;
+        const lat = bounds.max_lat -
+          (row / height) * (bounds.max_lat - bounds.min_lat);
 
-                const lon =
-                    bounds.min_lon +
-                    (col / width) *
-                    (bounds.max_lon - bounds.min_lon);
+        const radius = (h > 0 ? 1 + (h / 6355) * 0.08 : 1)
+          + level * 0.00015;
 
-                const lat =
-                    bounds.max_lat -
-                    (row / height) *
-                    (bounds.max_lat - bounds.min_lat);
+        const phi = THREE.MathUtils.degToRad(90 - lat);
+        const theta = THREE.MathUtils.degToRad(lon + 180);
 
-                const baseRadius =
-                    h > 0
-                        ? 1 + (h / 6355) * 0.08
-                        : 1;
-
-                // Pequeño desplazamiento para evitar conflictos
-                // entre las superficies de diferentes niveles.
-                const radius =
-                    baseRadius + level * 0.00015;
-
-                const phi = THREE.MathUtils.degToRad(
-                    90 - lat
-                );
-
-                const theta = THREE.MathUtils.degToRad(
-                    lon + 180
-                );
-
-                const px =
-                    -radius * Math.sin(phi) * Math.cos(theta);
-
-                const py =
-                    radius * Math.cos(phi);
-
-                const pz =
-                    radius * Math.sin(phi) * Math.sin(theta);
-
-                positions.push(px, py, pz);
-
-                let color;
-
-                if (elevation === null || elevation <= 0) {
-                    color = SEA;
-                } else if (h < 1500) {
-                    color = LOW.clone().lerp(
-                        HIGH,
-                        h / 1500
-                    );
-                } else if (h < 3500) {
-                    color = HIGH.clone().lerp(
-                        SNOW,
-                        (h - 1500) / 2000
-                    );
-                } else {
-                    color = SNOW;
-                }
-
-                colors.push(
-                    color.r,
-                    color.g,
-                    color.b
-                );
-            }
-        }
-
-        for (let row = 0; row < height; row++) {
-            for (let col = 0; col < width; col++) {
-                const a = row * (width + 1) + col;
-                const b = a + width + 1;
-
-                indices.push(a, b, a + 1);
-                indices.push(b, b + 1, a + 1);
-            }
-        }
-
-        const geo = new THREE.BufferGeometry();
-
-        geo.setAttribute(
-            "position",
-            new THREE.Float32BufferAttribute(
-                positions,
-                3
-            )
+        positions.push(
+          -radius * Math.sin(phi) * Math.cos(theta),
+          radius * Math.cos(phi),
+          radius * Math.sin(phi) * Math.sin(theta)
         );
 
-        geo.setAttribute(
-            "color",
-            new THREE.Float32BufferAttribute(
-                colors,
-                3
-            )
-        );
+        const color = elevation === null || !Number.isFinite(elevation) || elevation <= 0
+          ? SEA
+          : h < 1500
+            ? LOW.clone().lerp(HIGH, h / 1500)
+            : h < 3500
+              ? HIGH.clone().lerp(SNOW, (h - 1500) / 2000)
+              : SNOW;
 
-        geo.setIndex(indices);
-        geo.computeVertexNormals();
+        colors.push(color.r, color.g, color.b);
+      }
+    }
 
-        return geo;
-    }, [tile]);
+    for (let row = 0; row < height; row++) {
+      for (let col = 0; col < width; col++) {
+        const a = row * (width + 1) + col;
+        const b = a + width + 1;
+        indices.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
 
-    return (
-        <mesh geometry={geometry}>
-            <meshStandardMaterial
-                vertexColors
-                roughness={1}
-                metalness={0}
-                side={THREE.DoubleSide}
-            />
-        </mesh>
-    );
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    return geo;
+  }, [tile]);
+
+  return (
+    <mesh geometry={geometry}>
+      <meshStandardMaterial
+        vertexColors
+        roughness={1}
+        metalness={0}
+        side={THREE.DoubleSide}
+      />
+    </mesh>
+  );
 }
 
-// Escena del globo.
 function GlobeScene() {
-    const [activeKeys, setActiveKeys] = useState([]);
+  const [activeKeys, setActiveKeys] = useState([]);
+  const previousView = useRef(null);
 
-    const previousView = useRef(null);
+  const { loadedTiles, error } = useTerrainTiles(activeKeys);
 
-    const {
-        loadedTiles,
-        error
-    } = useTerrainTiles(activeKeys);
+  useFrame(({ camera }) => {
+    const distance = camera.position.length();
+    const direction = camera.position.clone().normalize();
+    const level = getLOD(distance);
+    const previous = previousView.current;
 
-    useFrame(({ camera }) => {
-        const distance = camera.position.length();
+    if (
+      previous &&
+      previous.level === level &&
+      Math.abs(previous.distance - distance) < 0.08 &&
+      previous.direction.dot(direction) > 0.999
+    ) return;
 
-        const direction = camera.position
-            .clone()
-            .normalize();
+    previousView.current = { level, distance, direction };
 
-        const level = getLOD(distance);
+    const visible = getVisibleTiles(camera);
 
-        const previous = previousView.current;
+    setActiveKeys(previousKeys => {
+      if (
+        previousKeys.length === visible.length &&
+        previousKeys.every(key => visible.includes(key))
+      ) return previousKeys;
 
-        if (previous) {
-            const sameLevel = previous.level === level;
-
-            const sameDistance =
-                Math.abs(previous.distance - distance) < 0.08;
-
-            const sameDirection =
-                previous.direction.dot(direction) > 0.999;
-
-            if (
-                sameLevel &&
-                sameDistance &&
-                sameDirection
-            ) {
-                return;
-            }
-        }
-
-        previousView.current = {
-            level,
-            distance,
-            direction
-        };
-
-        const visible = getVisibleTiles(camera);
-
-        setActiveKeys(previousKeys => {
-            if (
-                previousKeys.length === visible.length &&
-                previousKeys.every(key =>
-                    visible.includes(key)
-                )
-            ) {
-                return previousKeys;
-            }
-
-            return visible;
-        });
+      return visible;
     });
+  });
 
-    const renderKeys = getRenderKeys(
-        activeKeys,
-        loadedTiles
-    );
+  const renderKeys = getRenderKeys(activeKeys, loadedTiles);
+  const visibleLoaded = activeKeys.filter(key => loadedTiles[key]);
 
-    const visibleLoaded = activeKeys.filter(
-        key => loadedTiles[key]
-    );
+  const progress = activeKeys.length
+    ? Math.round(visibleLoaded.length / activeKeys.length * 100)
+    : 0;
 
-    const progress = activeKeys.length
-        ? Math.round(
-            (visibleLoaded.length / activeKeys.length) * 100
-        )
-        : 0;
+  return (
+    <>
+      <ambientLight intensity={1.5} />
+      <directionalLight position={[5, 3, 5]} intensity={2} />
 
-    return (
-        <>
-            <ambientLight intensity={1.5} />
+      <mesh>
+        <sphereGeometry args={[0.999, 180, 90]} />
+        <meshStandardMaterial color={SEA} roughness={1} />
+      </mesh>
 
-            <directionalLight
-                position={[5, 3, 5]}
-                intensity={2}
-            />
+      {renderKeys.map(key => (
+        <TerrainTile key={key} tile={loadedTiles[key]} />
+      ))}
 
-            {/* Esfera oceánica de fondo */}
-            <mesh>
-                <sphereGeometry args={[0.999, 180, 90]} />
-                <meshStandardMaterial
-                    color="#0878c9"
-                    roughness={1}
-                    metalness={0}
-                />
-            </mesh>
+      <Clouds />
 
-            {/* Teselas de terreno */}
-            {renderKeys.map(key => (
-                <TerrainTile
-                    key={key}
-                    tile={loadedTiles[key]}
-                />
-            ))}
-            <Clouds/>
+      <OrbitControls
+        enablePan={false}
+        minDistance={1.3}
+        maxDistance={6}
+        zoomSpeed={0.8}
+      />
 
-            <OrbitControls
-                enableRotate
-                enableZoom
-                enablePan={false}
-                minDistance={1.3}
-                maxDistance={6}
-                // rotateSpeed={0.7}
-                zoomSpeed={0.8}
-            />
-
-            <Html position={[0, 1.3, 0]} center>
-                <div className="terrain-loading">
-                    {error
-                        ? `Error: ${error}`
-                        : `LOD ${activeKeys.length
-                            ? activeKeys[0].split("_")[0]
-                            : "-"
-                        } · ${progress}%`
-                    }
-
-                    <br />
-
-                    {renderKeys.length} teselas renderizadas
-
-                    <br />
-
-                    {visibleLoaded.length} / {activeKeys.length} teselas actuales
-                </div>
-            </Html>
-        </>
-    );
+      <Html position={[0, 1.3, 0]} center>
+        <div className="terrain-loading">
+          {error || `LOD ${activeKeys[0]?.split("_")[0] ?? "-"} · ${progress}%`}
+          <br />
+          {renderKeys.length} teselas renderizadas
+          <br />
+          {visibleLoaded.length} / {activeKeys.length} teselas actuales
+        </div>
+      </Html>
+    </>
+  );
 }
 
 export default function Globe() {
-    return (
-        <div
-            style={{
-                width: "100vw",
-                height: "100vh",
-                background: "#07111f"
-            }}
-        >
-            <Canvas
-                camera={{
-                    position: [0, 0, 3],
-                    fov: 45
-                }}
-            >
-                <GlobeScene />
-            </Canvas>
-        </div>
-    );
+  return (
+    <div style={{
+      width: "100vw",
+      height: "100vh",
+      background: "#07111f"
+    }}>
+      <Canvas camera={{ position: [0, 0, 3], fov: 45 }}>
+        <GlobeScene />
+      </Canvas>
+    </div>
+  );
 }
