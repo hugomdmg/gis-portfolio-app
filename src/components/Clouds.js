@@ -1,180 +1,47 @@
 
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 
 export function Clouds() {
-    const cloudRef = useRef();
+  const material = useMemo(() => new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { time: { value: 0 }, visibility: { value: 1 } },
+    vertexShader: `
+      varying vec2 uv0;
+      void main() {
+        uv0 = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }
+    `,
+    fragmentShader: `
+      uniform float time, visibility;
+      varying vec2 uv0;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f *= f * (3.-2.*f);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+      }
+      float fbm(vec2 p) {
+        float v=0., a=.5;
+        for(int i=0;i<6;i++){ v+=noise(p)*a; p*=2.; a*=.5; }
+        return v;
+      }
+      void main() {
+        vec2 p=uv0*vec2(10.,5.); p.x+=time*.001;
+        float fade=1.-smoothstep(.72,1.,abs(uv0.y-.5)*2.);
+        float n=fbm(p*3.)*.55+fbm(p*8.)*.3+fbm(p*20.)*.15;
+        float alpha=smoothstep(.48,.65,n)*fade*.65*visibility;
+        gl_FragColor=vec4(1.,1.,1.,alpha);
+      }
+    `
+  }), []);
 
-    const material = useMemo(() => {
-        return new THREE.ShaderMaterial({
-            transparent: true,
-            depthWrite: false,
-            side: THREE.FrontSide,
+  useFrame(({ camera }, delta) => {
+    material.uniforms.time.value += delta;
+    material.uniforms.visibility.value = THREE.MathUtils.smoothstep(camera.position.length(), 1.8, 2.8);
+  });
 
-            uniforms: {
-                uTime: { value: 0 },
-                uVisibility: { value: 1 }
-            },
-
-            vertexShader: `
-                varying vec2 vUv;
-
-                void main() {
-                    vUv = uv;
-
-                    gl_Position =
-                        projectionMatrix *
-                        modelViewMatrix *
-                        vec4(position, 1.0);
-                }
-            `,
-
-            fragmentShader: `
-                uniform float uTime;
-                uniform float uVisibility;
-
-                varying vec2 vUv;
-
-                // Ruido pseudoaleatorio
-                float hash(vec2 p) {
-                    return fract(
-                        sin(dot(p, vec2(127.1, 311.7))) *
-                        43758.5453
-                    );
-                }
-
-                // Ruido interpolado
-                float noise(vec2 p) {
-                    vec2 i = floor(p);
-                    vec2 f = fract(p);
-
-                    f = f * f * (3.0 - 2.0 * f);
-
-                    float a = hash(i);
-                    float b = hash(i + vec2(1.0, 0.0));
-                    float c = hash(i + vec2(0.0, 1.0));
-                    float d = hash(i + vec2(1.0, 1.0));
-
-                    return mix(
-                        mix(a, b, f.x),
-                        mix(c, d, f.x),
-                        f.y
-                    );
-                }
-
-                // Ruido fractal de varias octavas
-                float fbm(vec2 p) {
-                    float value = 0.0;
-                    float amplitude = 0.5;
-
-                    for (int i = 0; i < 6; i++) {
-                        value += noise(p) * amplitude;
-
-                        p *= 2.0;
-                        amplitude *= 0.5;
-                    }
-
-                    return value;
-                }
-
-                // Combinación de escalas de nubes
-                float cloudPattern(vec2 p) {
-                    // Grandes masas
-                    float large = fbm(p * 3.0);
-
-                    // Formaciones medianas
-                    float medium = fbm(p * 8.0);
-
-                    // Pequeños detalles
-                    float detail = fbm(p * 20.0);
-
-                    return large * 0.55 +
-                           medium * 0.30 +
-                           detail * 0.15;
-                }
-
-                void main() {
-                    vec2 uv = vUv;
-
-                    // Movimiento lento
-                    uv.x += uTime * 0.001;
-
-                    // Reducir las nubes en los polos
-                    float latitude =
-                        abs(vUv.y - 0.5) * 2.0;
-
-                    float polarFade =
-                        1.0 - smoothstep(
-                            0.72,
-                            1.0,
-                            latitude
-                        );
-
-                    // Coordenadas del patrón
-                    vec2 cloudUV =
-                        uv * vec2(10.0, 5.0);
-
-                    // Generar las formaciones
-                    float pattern =
-                        cloudPattern(cloudUV);
-
-                    // Definir las nubes
-                    float clouds = smoothstep(
-                        0.48,
-                        0.65,
-                        pattern
-                    );
-
-                    // Transparencia final
-                    float alpha =
-                        clouds *
-                        polarFade *
-                        0.65 *
-                        uVisibility;
-
-                    gl_FragColor = vec4(
-                        vec3(1.0),
-                        alpha
-                    );
-                }
-            `
-        });
-    }, []);
-
-    // Movimiento y desaparición según la distancia
-    useFrame((state, delta) => {
-        material.uniforms.uTime.value += delta;
-
-        const distance =
-            state.camera.position.length();
-
-        // Nubes visibles a distancia
-        // y transparentes al acercarse
-        const visibility =
-            THREE.MathUtils.smoothstep(
-                distance,
-                1.8,
-                2.8
-            );
-
-        material.uniforms.uVisibility.value =
-            visibility;
-
-        // if (cloudRef.current) {
-        //     cloudRef.current.rotation.y +=
-        //         delta * 0.000;
-        // }
-    });
-
-    return (
-        <mesh
-            ref={cloudRef}
-            material={material}
-        >
-            <sphereGeometry
-                args={[1.020, 256, 128]}
-            />
-        </mesh>
-    );
+  return <mesh material={material}><sphereGeometry args={[1.02, 256, 128]} /></mesh>;
 }
