@@ -1,57 +1,44 @@
-
 import { useEffect, useRef, useState } from "react";
 import { loadTile } from "../services/terrainService";
 
 export default function useTerrainTiles(activeKeys) {
   const [loadedTiles, setLoadedTiles] = useState({});
   const [error, setError] = useState(null);
-  const loaded = useRef({});
+  const cache = useRef({});
+  const requestId = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    const id = ++requestId.current;
+    const required = new Map();
 
-    const required = new Set();
+    activeKeys.forEach(key => {
+      const [l, x, y] = key.split("_").map(Number);
+      if (l === 2) required.set(`1_${Math.floor(x / 5)}_${Math.floor(y / 5)}`, 0);
+      required.set(key, l === 1 ? 0 : 1);
+    });
 
-    for (const key of activeKeys) {
-      const [level, x, y] = key.split("_").map(Number);
-      required.add(key);
-
-      if (level === 2) {
-        required.add(`1_${Math.floor(x / 5)}_${Math.floor(y / 5)}`);
-      }
-    }
-
-    const queue = [...required].sort((a, b) =>
-      Number(a.split("_")[0]) - Number(b.split("_")[0])
-    );
-
-    let cursor = 0;
+    const queue = [...required].sort((a, b) => a[1] - b[1]).map(([k]) => k);
+    let i = 0;
+    setError(null);
 
     async function worker() {
-      while (!cancelled && cursor < queue.length) {
-        const key = queue[cursor++];
-        if (loaded.current[key]) continue;
-
-        const [level, x, y] = key.split("_").map(Number);
+      while (!cancelled && i < queue.length) {
+        const key = queue[i++];
 
         try {
-          const tile = await loadTile(level, x, y);
+          const tile = cache.current[key] || await loadTile(...key.split("_").map(Number));
+          cache.current[key] = tile;
 
-          loaded.current[key] = tile;
-          setLoadedTiles(prev =>
-            prev[key] ? prev : { ...prev, [key]: tile }
-          );
-        } catch (err) {
-          if (!cancelled) setError(err.message);
+          if (!cancelled && requestId.current === id)
+            setLoadedTiles(prev => prev[key] ? prev : { ...prev, [key]: tile });
+        } catch (e) {
+          if (!cancelled && requestId.current === id) setError(`${key}: ${e.message}`);
         }
       }
     }
 
-    setError(null);
-    Promise.all(
-      Array.from({ length: Math.min(4, queue.length) }, worker)
-    );
-
+    Promise.all(Array.from({ length: Math.min(8, queue.length) }, worker));
     return () => { cancelled = true; };
   }, [activeKeys]);
 
